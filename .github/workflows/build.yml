@@ -1,0 +1,233 @@
+name: Build LineageOS 18.1 for RMX2020
+
+# LineageOS 18.1 (Android 11) for the Realme C3 / RMX2020 / RMX2027.
+#
+# Android 11 is much smaller than 17: the tree and out/ both fit on a
+# GitHub-hosted runner, so this workflow syncs once, drops the git metadata,
+# and builds.
+#
+# The build runs inside an ubuntu:20.04 container on purpose. This tree is
+# from 2020-2021 and its host tools (prebuilt clang, libtinfo5, gcc 9,
+# python leftovers) do not build on the runner's own Ubuntu 26.04; 20.04 is
+# the release Android 11 was developed against.
+#
+# Trees come from Realme-G70-Series, the org that maintained this device for
+# LineageOS. rmui2 = realme UI 2 firmware, which is what this phone runs.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lineageos-18-1-rmx2020
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build LineageOS 18.1 (RMX2020)
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+
+    steps:
+      - name: 0. Runner facts
+        run: |
+          echo "=== cores"; nproc
+          echo "=== memory"; free -g
+          echo "=== disk"; df -h /
+          . /etc/os-release && echo "=== host: $PRETTY_NAME"
+
+      - name: 1. Free the runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/cabal \
+            /opt/hostedtoolcache /usr/share/swift /opt/az /opt/microsoft \
+            /usr/local/aws-cli /usr/local/aws /usr/lib/google-cloud-sdk \
+            /usr/local/share/powershell /usr/share/miniconda /usr/lib/mono \
+            /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
+            /usr/local/lib/node_modules
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+          df -h /
+
+      - name: 2. Build LineageOS 18.1 in an Ubuntu 20.04 container
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cat > /tmp/build.sh <<'INNER'
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p /artifacts
+          export DEBIAN_FRONTEND=noninteractive
+          export TZ=UTC
+
+          stage() { echo; echo "########## $* ##########"; df -h / | tail -n 1; }
+
+          on_exit() {
+            rc=$?
+            {
+              echo "=== build.sh exit code: $rc"
+              echo "=== disk at exit:"; df -h / || true
+              echo "=== last 60 lines of the build log:"
+              tail -n 60 /artifacts/build.log 2>/dev/null || true
+              echo "=== error lines from the build log (last 60):"
+              grep -i -E "error:|fatal error|FAILED:|No such file" /artifacts/build.log 2>/dev/null | tail -n 60 || true
+            } >> /artifacts/diagnostics.txt
+            rm -f /artifacts/build.log
+            chmod -R a+rX /artifacts || true
+          }
+          trap on_exit EXIT
+
+          stage "apt packages for Android 11"
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs \
+            gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev \
+            libelf-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev \
+            libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
+            zip zlib1g-dev python3 python-is-python3 openssl ca-certificates
+
+          stage "repo tool"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          chmod a+x /usr/local/bin/repo
+          repo --version | head -n 2
+
+          stage "repo init (lineage-18.1)"
+          mkdir -p /android
+          cd /android
+          git config --global user.name "iam-ehabakram"
+          git config --global user.email "ehabakram2010@gmail.com"
+          git config --global color.ui false
+          repo init -u https://github.com/LineageOS/android.git -b lineage-18.1 --git-lfs --depth=1 -g default,-darwin
+
+          mkdir -p .repo/local_manifests
+          cat > .repo/local_manifests/rmx2020.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remote name="g70" fetch="https://github.com/Realme-G70-Series" />
+            <remote name="losfe" fetch="https://github.com/Los-FE" />
+            <project path="device/realme/RMX2020" name="device_realme_RMX2020" remote="g70" revision="lineage-18.1-rmui2" clone-depth="1" />
+            <project path="vendor/realme/RMX2020" name="vendor_realme_RMX2020" remote="g70" revision="11-rmui2" clone-depth="1" />
+            <project path="kernel/realme/RMX2020" name="kernel_realme_RMX2020" remote="g70" revision="lineage-18.1" clone-depth="1" />
+            <project path="packages/apps/RealmeParts" name="android_packages_apps_RealmeParts" remote="g70" revision="lineage-18.1" clone-depth="1" />
+            <project path="packages/apps/RealmeDirac" name="android_packages_apps_RealmeDirac" remote="g70" revision="lineage-18.1" clone-depth="1" />
+            <remove-project name="platform/external/selinux" />
+            <project path="external/selinux" name="android_external_selinux" remote="losfe" revision="lineage-18.1" clone-depth="1" />
+          </manifest>
+          XML
+          echo "=== local manifest in place"
+          cat .repo/local_manifests/rmx2020.xml
+
+          stage "repo sync"
+          ( while :; do
+              sleep 60
+              avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+              echo "=== sync watchdog $(date -u +%H:%M:%S) free=${avail}G"
+              if [ "${avail:-0}" -lt 8 ]; then
+                echo "=== under 8G free, stopping the sync so this log survives"
+                df -h /
+                du -sh /android 2>/dev/null || true
+                pkill -f "repo sync" || true
+              fi
+            done ) &
+          WATCH=$!
+          sync_rc=0
+          repo sync -c -j8 --force-sync --no-clone-bundle --no-tags --optimized-fetch || sync_rc=$?
+          kill "$WATCH" 2>/dev/null || true
+          if [ "$sync_rc" -ne 0 ]; then
+            echo "=== repo sync exited $sync_rc"
+            df -h /
+            exit "$sync_rc"
+          fi
+          echo "=== disk after sync"; df -h /
+          du -sh /android /android/.repo 2>/dev/null || true
+
+          stage "drop git metadata and the prebuilts this build never reads"
+          cd /android
+          rm -rf .repo
+          find . -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true
+          rm -rf pdk
+          rm -rf prebuilts/*/darwin-x86 prebuilts/*/*/darwin-x86
+          rm -rf prebuilts/*/windows* prebuilts/*/*/windows*
+          echo "=== disk after the cleanup"; df -h /
+
+          stage "check the trees landed"
+          for f in build/envsetup.sh \
+                   device/realme/RMX2020/lineage_RMX2020.mk \
+                   device/realme/RMX2020/device.mk \
+                   device/realme/RMX2020/BoardConfig.mk \
+                   vendor/realme/RMX2020/RMX2020-vendor.mk \
+                   kernel/realme/RMX2020/arch/arm64/configs/RMX2020_defconfig \
+                   external/selinux/libsepol/Android.bp; do
+            if [ -e "$f" ]; then echo "HAVE $f"; else echo "MISSING $f"; exit 1; fi
+          done
+
+          stage "lunch and build"
+          source build/envsetup.sh
+          lunch lineage_RMX2020-userdebug
+          echo "TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
+          export USE_CCACHE=0
+          export WITH_DEXPREOPT=false
+          export _JAVA_OPTIONS="-Xmx4g"
+          export LC_ALL=C
+          ( while :; do
+              sleep 120
+              avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+              echo "=== build watchdog $(date -u +%H:%M:%S) free=${avail}G"
+              if [ "${avail:-0}" -lt 4 ]; then
+                echo "=== under 4G free, stopping the build so this log survives"
+                df -h /
+                du -sh out 2>/dev/null || true
+                pkill -f soong_ui || true
+                pkill -f ninja || true
+              fi
+            done ) &
+          BUILD_WATCH=$!
+          build_rc=0
+          m -j4 bacon 2>&1 | tee /artifacts/build.log || build_rc=$?
+          kill "$BUILD_WATCH" 2>/dev/null || true
+          if [ "$build_rc" -ne 0 ]; then
+            echo "=== m bacon exited $build_rc"
+            df -h /
+            du -sh out 2>/dev/null || true
+            exit "$build_rc"
+          fi
+
+          stage "collect the ROM"
+          PROD=/android/out/target/product/RMX2020
+          ls -lh "$PROD" 2>/dev/null | head -n 40 || true
+          cp -v "$PROD"/lineage-*.zip /artifacts/ || true
+          for i in boot.img recovery.img dtbo.img; do cp -v "$PROD/$i" /artifacts/ 2>/dev/null || true; done
+          ls -lh /artifacts
+          df -h /
+          INNER
+          docker run --rm -i \
+            -v /tmp/build.sh:/build.sh:ro \
+            -v "$GITHUB_WORKSPACE/artifacts:/artifacts" \
+            ubuntu:20.04 bash /build.sh
+
+      - name: 3. Publish the diagnostics
+        if: always()
+        run: |
+          f="$GITHUB_WORKSPACE/artifacts/diagnostics.txt"
+          if [ -s "$f" ]; then
+            { echo '```'; tail -c 40000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "no diagnostics file was written" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 4. Upload the ROM as a build artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LineageOS-18.1-RMX2020-${{ github.run_number }}
+          path: |
+            artifacts/lineage-*.zip
+            artifacts/boot.img
+            artifacts/recovery.img
+            artifacts/dtbo.img
+          if-no-files-found: error
+          retention-days: 14
