@@ -95,10 +95,14 @@ jobs:
             gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev \
             libelf-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev \
             libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
-            zip unzip cpio xz-utils zlib1g-dev python3 python-is-python3 openssl ca-certificates
+            zip unzip cpio xz-utils zlib1g-dev python3 python-is-python3 python2 openssl ca-certificates
           # unzip matters: the minimal 20.04 image has none, and soong's AAR
           # unzipping step dies with "/bin/sh: 1: unzip: not found" without it
           # (that is how run 2 failed at 4% of the build).
+          # python2 matters for the MTK kernel: tools/dct/DrvGen.py carries a
+          # "#! /usr/bin/python2" shebang and the kernel calls it directly, so
+          # without python2 the dtb step dies with
+          # "DrvGen.py: not found" + "Error 127" (that is how run 3 failed).
 
           stage "repo tool"
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
