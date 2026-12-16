@@ -59,8 +59,15 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
           cat > /tmp/build.sh <<'INNER'
           #!/bin/bash
-          set -euo pipefail
+          # No `set -u`: build/envsetup.sh reads $ZSH_VERSION unguarded, so
+          # nounset kills the build at "line 375: ZSH_VERSION: unbound
+          # variable" (that is how run 1 died).
+          set -eo pipefail
           mkdir -p /artifacts
+          # Everything this script prints goes to the artifact directory as
+          # well, so a failure anywhere - before the build even starts - has
+          # its real cause in the run summary.
+          exec > >(tee /artifacts/run.log) 2>&1
           export DEBIAN_FRONTEND=noninteractive
           export TZ=UTC
 
@@ -71,12 +78,12 @@ jobs:
             {
               echo "=== build.sh exit code: $rc"
               echo "=== disk at exit:"; df -h / || true
-              echo "=== last 60 lines of the build log:"
-              tail -n 60 /artifacts/build.log 2>/dev/null || true
-              echo "=== error lines from the build log (last 60):"
-              grep -i -E "error:|fatal error|FAILED:|No such file" /artifacts/build.log 2>/dev/null | tail -n 60 || true
+              echo "=== last 80 lines of the run log:"
+              tail -n 80 /artifacts/run.log 2>/dev/null || true
+              echo "=== error lines from the run log (last 60):"
+              grep -i -E "error:|fatal error|FAILED:|unbound variable|No such file|MISSING" /artifacts/run.log 2>/dev/null | tail -n 60 || true
             } >> /artifacts/diagnostics.txt
-            rm -f /artifacts/build.log
+            rm -f /artifacts/run.log
             chmod -R a+rX /artifacts || true
           }
           trap on_exit EXIT
@@ -187,7 +194,7 @@ jobs:
             done ) &
           BUILD_WATCH=$!
           build_rc=0
-          m -j4 bacon 2>&1 | tee /artifacts/build.log || build_rc=$?
+          m -j4 bacon || build_rc=$?
           kill "$BUILD_WATCH" 2>/dev/null || true
           if [ "$build_rc" -ne 0 ]; then
             echo "=== m bacon exited $build_rc"
