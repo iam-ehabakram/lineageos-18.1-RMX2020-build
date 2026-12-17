@@ -192,6 +192,23 @@ jobs:
             echo "WARNING: $F not found"
           fi
 
+          # KCFLAGS from the environment did not reach this kernel (run 5 still
+          # died on -Werror,-Wfortify-source), so turn that one warning off as an
+          # error inside the kernel's own Makefile instead. Appended at the end,
+          # so it lands after every -Werror the tree adds.
+          KM=kernel/realme/RMX2020/Makefile
+          if [ -f "$KM" ]; then
+            if grep -q 'Wno-error=fortify-source' "$KM"; then
+              echo "fortify-source already disabled in $KM"
+            else
+              printf '\n# Newer prebuilt clang makes -Wfortify-source an error and the MTK 4.14 code trips it\nKBUILD_CFLAGS += -Wno-error=fortify-source -Wno-fortify-source\n' >> "$KM"
+              echo "appended the fortify-source override to $KM"
+            fi
+            tail -n 2 "$KM"
+          else
+            echo "WARNING: $KM not found"
+          fi
+
           stage "lunch and build"
           source build/envsetup.sh
           lunch lineage_RMX2020-userdebug
@@ -200,10 +217,6 @@ jobs:
           export WITH_DEXPREOPT=false
           export _JAVA_OPTIONS="-Xmx4g"
           export LC_ALL=C
-          # Belt and braces for the same class of problem: keep clang warnings
-          # in the kernel from failing the build. The kernel Makefile appends
-          # KCFLAGS after its own -Werror flags, so this wins.
-          export KCFLAGS="-Wno-error"
           ( while :; do
               sleep 120
               avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
