@@ -83,6 +83,13 @@ jobs:
               echo "=== error lines from the run log (last 60):"
               grep -i -E "error:|fatal error|FAILED:|unbound variable|No such file|MISSING" /artifacts/run.log 2>/dev/null | tail -n 60 || true
             } >> /artifacts/diagnostics.txt
+            # The kernel builds with -Wno-error now, so keep the warnings it
+            # produced: they are the first thing to read if the ROM misbehaves
+            # like a driver problem. Collected only when the build succeeded.
+            if [ "$rc" -eq 0 ]; then
+              grep -i 'warning:' /artifacts/run.log 2>/dev/null | sed 's/^[0-9T:.Z-]* //' | sort -u > /artifacts/warnings.txt || true
+              echo "=== warnings collected: $(wc -l < /artifacts/warnings.txt) unique lines" >> /artifacts/diagnostics.txt
+            fi
             rm -f /artifacts/run.log
             chmod -R a+rX /artifacts || true
           }
@@ -217,6 +224,21 @@ jobs:
             echo "WARNING: $KM not found"
           fi
 
+          # The kernel also sets -Werror per directory (for example
+          # drivers/misc/mediatek/Makefile: subdir-ccflags-y += -Werror), and
+          # those flags land after KBUILD_CFLAGS, so they beat the override
+          # above. Run 7 died on exactly that, in the MTK camera driver. Append
+          # -Wno-error after each one, in the kernel tree only.
+          patched=0
+          while IFS= read -r mf; do
+            sed -i -E 's/^((subdir-)?ccflags-y[[:space:]]*\+=[[:space:]]*-Werror)[[:space:]]*$/\1 -Wno-error/' "$mf"
+            echo "relaxed -Werror in $mf"
+            patched=$((patched+1))
+          done <<EOF_MK
+          $(find kernel/realme/RMX2020 -name Makefile -type f -print0 2>/dev/null | xargs -0 grep -l -E '^(subdir-)?ccflags-y[[:space:]]*\+=[[:space:]]*-Werror([[:space:]]|$)' 2>/dev/null || true)
+          EOF_MK
+          echo "=== kernel Makefiles relaxed: $patched"
+
           stage "lunch and build"
           source build/envsetup.sh
           lunch lineage_RMX2020-userdebug
@@ -270,6 +292,16 @@ jobs:
           else
             echo "no diagnostics file was written" >> "$GITHUB_STEP_SUMMARY"
           fi
+          w="$GITHUB_WORKSPACE/artifacts/warnings.txt"
+          if [ -s "$w" ]; then
+            {
+              echo '### Warnings kept out of the error path'
+              echo "$(wc -l < "$w") unique warning lines; the full list is in the artifact as warnings.txt"
+              echo '```'
+              head -c 12000 "$w"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: 4. Upload the ROM as a build artifact
         if: success()
@@ -277,9 +309,10 @@ jobs:
         with:
           name: LineageOS-18.1-RMX2020-${{ github.run_number }}
           path: |
-            artifacts/lineage-*.zip
+            artifacts/lineageos-*.zip
             artifacts/boot.img
             artifacts/recovery.img
             artifacts/dtbo.img
+            artifacts/warnings.txt
           if-no-files-found: error
           retention-days: 14
