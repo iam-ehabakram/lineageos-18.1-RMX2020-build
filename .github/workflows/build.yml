@@ -64,17 +64,22 @@ jobs:
           # variable" (that is how run 1 died).
           set -eo pipefail
           mkdir -p /artifacts
-          # Everything this script prints goes to the artifact directory as
-          # well, so a failure anywhere - before the build even starts - has
-          # its real cause in the run summary.
-          exec > >(tee /artifacts/run.log) 2>&1
+          # Bulk output goes to a file, never to the step log: pushing a full
+          # Android build log through the runner's log stream stalled run 9 for
+          # four hours, and run 10 got no step log at all. fd 3 is the step log,
+          # and only stage lines and the two-minute heartbeat go there.
+          exec 3>&1
+          exec >> /artifacts/run.log 2>&1
           export DEBIAN_FRONTEND=noninteractive
           export TZ=UTC
 
-          stage() { echo; echo "########## $* ##########"; df -h / | tail -n 1; }
+          echo "=== build.sh started $(date -u +%H:%M:%S) on $(uname -m), $(nproc) cores" >&3
+
+          stage() { echo; echo "########## $* ##########"; df -h / | tail -n 1; echo "=== stage: $*" >&3; }
 
           on_exit() {
             rc=$?
+            echo "=== build.sh exited $rc at $(date -u +%H:%M:%S)" >&3
             {
               echo "=== build.sh exit code: $rc"
               echo "=== disk at exit:"; df -h / || true
@@ -148,7 +153,7 @@ jobs:
           ( while :; do
               sleep 60
               avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-              echo "=== sync watchdog $(date -u +%H:%M:%S) free=${avail}G"
+              echo "=== sync watchdog $(date -u +%H:%M:%S) free=${avail}G" | tee /dev/fd/3
               if [ "${avail:-0}" -lt 8 ]; then
                 echo "=== under 8G free, stopping the sync so this log survives"
                 df -h /
@@ -258,7 +263,7 @@ jobs:
               sleep 120
               avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
               last=$(grep -aF -- '/104417]' /artifacts/build.log 2>/dev/null | tail -n 1 | cut -c1-140)
-              echo "=== build watchdog $(date -u +%H:%M:%S) free=${avail}G last: ${last:-no output yet}"
+              echo "=== build watchdog $(date -u +%H:%M:%S) free=${avail}G last: ${last:-no output yet}" | tee /dev/fd/3
               if [ "${avail:-0}" -lt 4 ]; then
                 echo "=== under 4G free, stopping the build so this log survives"
                 df -h /
