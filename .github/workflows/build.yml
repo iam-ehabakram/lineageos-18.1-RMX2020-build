@@ -50,7 +50,10 @@ jobs:
             /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/local/go /usr/share/gradle \
             /usr/share/doc /usr/share/man /usr/share/info /usr/lib/llvm-* \
-            /opt/pipx /opt/stack
+            /opt/pipx /opt/stack /usr/lib/jvm /usr/share/locale \
+            /usr/local/.ghcup /usr/local/rustup /usr/local/cargo \
+            /opt/containerd /opt/Google* /usr/local/share/vcpkg \
+            /usr/share/bash-completion /usr/local/share/man
           sudo docker system prune -af || true
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
@@ -86,6 +89,10 @@ jobs:
             {
               echo "=== build.sh exit code: $rc"
               echo "=== disk at exit:"; df -h / || true
+              echo "=== stage lines with the free space at each stage:"
+              grep -E '^=== (stage|sync watchdog|build watchdog)' /artifacts/run.log 2>/dev/null | tail -n 40 || true
+              echo "=== biggest source-tree directories, measured before the build:"
+              cat /artifacts/tree-size.txt 2>/dev/null || echo "(not measured)"
               echo "=== last 80 lines of the run log:"
               tail -n 40 /artifacts/run.log 2>/dev/null || true
               echo "=== last 120 lines of the build output:"
@@ -186,8 +193,37 @@ jobs:
           # Emulator-only prebuilts: run 11 died at 95% with "No space left on
           # device", so anything a phone build never reads goes.
           rm -rf prebuilts/qemu-kernel prebuilts/android-emulator
-          echo "=== biggest directories left"; du -sh /android/* 2>/dev/null | sort -h | tail -n 8 || true
+          echo "=== biggest directories left"
+          du -sh /android/* 2>/dev/null | sort -h | tail -n 12 | tee /artifacts/tree-size.txt || true
           echo "=== disk after the cleanup"; df -h /
+
+          stage "drop the clang toolchains this build never uses"
+          # Run 12 died at 99% with 209M left on the runner, so the source tree
+          # has to shrink before the build. An Android 11 tree ships several
+          # clang toolchains and the build calls exactly one: read the in-use
+          # version out of build/soong, keep every version the device and vendor
+          # trees name as well, and delete only the rest. If that read fails,
+          # delete nothing at all rather than guess.
+          CLANG_DEFAULT=$(grep -m1 -oE 'clang-r[0-9]+[a-z]?' build/soong/cc/config/global.go 2>/dev/null || true)
+          if [ -z "$CLANG_DEFAULT" ]; then
+            echo "=== WARNING: could not read the default clang version from build/soong; keeping every toolchain"
+          else
+            KEEP="$CLANG_DEFAULT $( (grep -rhoE --include='*.mk' --include='*.bp' --include='*.sh' --include='Makefile' 'clang-r[0-9]+[a-z]?' device vendor 2>/dev/null || true) | sort -u | tr '\n' ' ')"
+            KEEP=$(echo "$KEEP" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+            echo "=== clang versions in use, kept: $KEEP"
+            for d in prebuilts/clang/host/linux-x86/clang-r*; do
+              [ -d "$d" ] || continue
+              b=$(basename "$d")
+              if echo " $KEEP " | grep -qw "$b"; then
+                echo "KEEP $b"
+              else
+                echo "REMOVE $b"
+                rm -rf "$d"
+              fi
+            done
+          fi
+          du -sh prebuilts/clang/host/linux-x86 2>/dev/null || true
+          echo "=== disk after the toolchain cleanup"; df -h /
 
           stage "check the trees landed"
           for f in build/envsetup.sh \
@@ -314,7 +350,7 @@ jobs:
         run: |
           f="$GITHUB_WORKSPACE/artifacts/diagnostics.txt"
           if [ -s "$f" ]; then
-            { echo '```'; tail -c 40000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo '```'; tail -c 90000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "no diagnostics file was written" >> "$GITHUB_STEP_SUMMARY"
           fi
