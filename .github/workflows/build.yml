@@ -79,18 +79,20 @@ jobs:
               echo "=== build.sh exit code: $rc"
               echo "=== disk at exit:"; df -h / || true
               echo "=== last 80 lines of the run log:"
-              tail -n 80 /artifacts/run.log 2>/dev/null || true
-              echo "=== error lines from the run log (last 60):"
-              grep -i -E "error:|fatal error|FAILED:|unbound variable|No such file|MISSING" /artifacts/run.log 2>/dev/null | tail -n 60 || true
+              tail -n 40 /artifacts/run.log 2>/dev/null || true
+              echo "=== last 60 lines of the build output:"
+              tail -n 60 /artifacts/build.log 2>/dev/null || true
+              echo "=== error lines from the build output (last 60):"
+              grep -i -E "error:|fatal error|FAILED:|unbound variable|No such file|MISSING" /artifacts/build.log /artifacts/run.log 2>/dev/null | tail -n 60 || true
             } >> /artifacts/diagnostics.txt
             # The kernel builds with -Wno-error now, so keep the warnings it
             # produced: they are the first thing to read if the ROM misbehaves
             # like a driver problem. Collected only when the build succeeded.
             if [ "$rc" -eq 0 ]; then
-              grep -i 'warning:' /artifacts/run.log 2>/dev/null | sed 's/^[0-9T:.Z-]* //' | sort -u > /artifacts/warnings.txt || true
+              grep -i 'warning:' /artifacts/build.log 2>/dev/null | sed 's/^[0-9T:.Z-]* //' | sort -u > /artifacts/warnings.txt || true
               echo "=== warnings collected: $(wc -l < /artifacts/warnings.txt) unique lines" >> /artifacts/diagnostics.txt
             fi
-            rm -f /artifacts/run.log
+            rm -f /artifacts/run.log /artifacts/build.log
             chmod -R a+rX /artifacts || true
           }
           trap on_exit EXIT
@@ -255,7 +257,8 @@ jobs:
           ( while :; do
               sleep 120
               avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-              echo "=== build watchdog $(date -u +%H:%M:%S) free=${avail}G"
+              last=$(grep -aF -- '/104417]' /artifacts/build.log 2>/dev/null | tail -n 1 | cut -c1-140)
+              echo "=== build watchdog $(date -u +%H:%M:%S) free=${avail}G last: ${last:-no output yet}"
               if [ "${avail:-0}" -lt 4 ]; then
                 echo "=== under 4G free, stopping the build so this log survives"
                 df -h /
@@ -265,8 +268,14 @@ jobs:
               fi
             done ) &
           BUILD_WATCH=$!
+          # The build writes its own file instead of the step log. A full
+          # Android 11 ninja log is millions of lines, and pushing that through
+          # the runner's log stream stalled it for four hours in run 9: the
+          # step log stopped at 44% while the job stayed alive. Only the
+          # heartbeat above goes to the step log now; the file is summarised
+          # into the diagnostics on failure and deleted when the run ends.
           build_rc=0
-          m -j4 bacon || build_rc=$?
+          m -j4 bacon > /artifacts/build.log 2>&1 || build_rc=$?
           kill "$BUILD_WATCH" 2>/dev/null || true
           if [ "$build_rc" -ne 0 ]; then
             echo "=== m bacon exited $build_rc"
