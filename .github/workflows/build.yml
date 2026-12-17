@@ -200,7 +200,7 @@ jobs:
           stage "drop the clang toolchains this build never uses"
           # Run 12 died at 99% with 209M left on the runner, so the source tree
           # has to shrink before the build. An Android 11 tree ships several
-          # clang toolchains and the build calls exactly one: read the in-use
+          # clang toolchains and the build calls one of them: read the in-use
           # version out of build/soong, keep every version the device and vendor
           # trees name as well, and delete only the rest. If that read fails,
           # delete nothing at all rather than guess.
@@ -210,11 +210,19 @@ jobs:
           else
             KEEP="$CLANG_DEFAULT $( (grep -rhoE --include='*.mk' --include='*.bp' --include='*.sh' --include='Makefile' 'clang-r[0-9]+[a-z]?' device vendor 2>/dev/null || true) | sort -u | tr '\n' ' ')"
             KEEP=$(echo "$KEEP" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+            # Match on the prefix: the tree keeps the driver in clang-r383902 and
+            # the runtime libraries in clang-r383902b1, and run 13 failed because
+            # only the exact name was kept ("module source path
+            # prebuilts/clang/host/linux-x86/clang-r383902b1/... does not exist").
             echo "=== clang versions in use, kept: $KEEP"
             for d in prebuilts/clang/host/linux-x86/clang-r*; do
               [ -d "$d" ] || continue
               b=$(basename "$d")
-              if echo " $KEEP " | grep -qw "$b"; then
+              keep=0
+              for k in $KEEP; do
+                case "$b" in "$k"*) keep=1 ;; esac
+              done
+              if [ "$keep" = 1 ]; then
                 echo "KEEP $b"
               else
                 echo "REMOVE $b"
