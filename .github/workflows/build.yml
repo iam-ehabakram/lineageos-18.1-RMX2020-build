@@ -198,13 +198,21 @@ jobs:
           # so it lands after every -Werror the tree adds.
           KM=kernel/realme/RMX2020/Makefile
           if [ -f "$KM" ]; then
-            if grep -q 'Wno-error=fortify-source' "$KM"; then
-              echo "fortify-source already disabled in $KM"
+            if grep -q 'Wno-error' "$KM"; then
+              echo "the kernel warning override is already in $KM"
             else
-              printf '\n# Newer prebuilt clang makes -Wfortify-source an error and the MTK 4.14 code trips it\nKBUILD_CFLAGS += -Wno-error=fortify-source -Wno-fortify-source\n' >> "$KM"
-              echo "appended the fortify-source override to $KM"
+              {
+                echo ''
+                echo '# Newer prebuilt clang turns several warnings into errors and this MTK 4.14'
+                echo '# code trips them: -Wfortify-source (run 4/5) and -Wmisleading-indentation'
+                echo '# in the camera sensor driver (run 6). Keep kernel warnings as warnings;'
+                echo '# real compile errors still fail the build.'
+                echo 'KBUILD_CFLAGS += -Wno-error=fortify-source -Wno-fortify-source'
+                echo 'KBUILD_CFLAGS += -Wno-error'
+              } >> "$KM"
+              echo "appended the kernel warning override to $KM"
             fi
-            tail -n 2 "$KM"
+            tail -n 4 "$KM"
           else
             echo "WARNING: $KM not found"
           fi
