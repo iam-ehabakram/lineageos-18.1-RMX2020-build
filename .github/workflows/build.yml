@@ -224,18 +224,23 @@ jobs:
             echo "WARNING: $KM not found"
           fi
 
-          # The kernel also sets -Werror per directory (for example
-          # drivers/misc/mediatek/Makefile: subdir-ccflags-y += -Werror), and
-          # those flags land after KBUILD_CFLAGS, so they beat the override
-          # above. Run 7 died on exactly that, in the MTK camera driver. Append
-          # -Wno-error after each one, in the kernel tree only.
+          # The kernel also sets -Werror per directory, in several shapes:
+          #   drivers/misc/mediatek/Makefile:  subdir-ccflags-y += -Werror
+          #   drivers/power/supply/oppo/Makefile: subdir-ccflags-y += -Werror
+          #   drivers/power/supply/mediatek/Makefile: subdir-ccflags-y += -Werror -I...
+          # Those flags land after KBUILD_CFLAGS, so they beat the override
+          # above: run 7 died in the MTK camera driver, run 8 in the oppo charger
+          # driver. Append -Wno-error at the end of every kernel Makefile that
+          # mentions -Werror, so it comes after that file's own flag.
           patched=0
           while IFS= read -r mf; do
-            sed -i -E 's/^((subdir-)?ccflags-y[[:space:]]*\+=[[:space:]]*-Werror)[[:space:]]*$/\1 -Wno-error/' "$mf"
+            [ -n "$mf" ] || continue
+            if grep -q 'build: relax -Werror' "$mf"; then continue; fi
+            printf '\n# build: relax -Werror from this directory; newer clang trips it\nsubdir-ccflags-y += -Wno-error\nccflags-y += -Wno-error\n' >> "$mf"
             echo "relaxed -Werror in $mf"
             patched=$((patched+1))
           done <<EOF_MK
-          $(find kernel/realme/RMX2020 -name Makefile -type f -print0 2>/dev/null | xargs -0 grep -l -E '^(subdir-)?ccflags-y[[:space:]]*\+=[[:space:]]*-Werror([[:space:]]|$)' 2>/dev/null || true)
+          $(grep -rl --include=Makefile --include=Kbuild -- '-Werror' kernel/realme/RMX2020 2>/dev/null || true)
           EOF_MK
           echo "=== kernel Makefiles relaxed: $patched"
 
