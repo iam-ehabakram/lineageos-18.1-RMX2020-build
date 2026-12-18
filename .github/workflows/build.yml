@@ -64,9 +64,9 @@ jobs:
       - name: 1b. Restore the compiler cache
         # ccache is what makes a second build cheap. The key is per run so the
         # cache can be written again after each build; restore-keys pulls in the
-        # newest one that exists. 6G, which keeps the whole entry under the
-        # repo's 10G cache budget.
-        uses: actions/cache@v4
+        # newest one that exists. Restore and save are separate steps so a save
+        # that exceeds the repo's 10G cache budget cannot fail the build.
+        uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-${{ github.run_id }}
@@ -327,18 +327,17 @@ jobs:
           source build/envsetup.sh
           lunch lineage_RMX2020-userdebug
           echo "TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
-          # ccache: the cache dir is mounted from the runner so actions/cache can
-          # keep it between runs. 6G with compression stays inside the repo's
-          # 10G cache budget.
+          # ccache: the cache dir is mounted from the runner so the cache steps
+          # can keep it between runs. 12G as asked, compressed.
           export USE_CCACHE=1
           export CCACHE_DIR=/ccache
           export CCACHE_EXEC=/usr/bin/ccache
           export CCACHE_COMPRESS=1
           export CCACHE_COMPRESSLEVEL=6
-          export CCACHE_MAXSIZE=6G
+          export CCACHE_MAXSIZE=12G
           export CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime,file_stat_matches
           mkdir -p /ccache
-          ccache -M 6G >/dev/null 2>&1 || true
+          ccache -M 12G >/dev/null 2>&1 || true
           echo "=== ccache before the build:" >&3
           ccache -s >&3 2>&1 || true
           export WITH_DEXPREOPT=false
@@ -395,6 +394,8 @@ jobs:
           build_rc=0
           m -j4 bacon > /artifacts/build.log 2>&1 || build_rc=$?
           kill "$BUILD_WATCH" 2>/dev/null || true
+          echo "=== ccache size on disk: $(du -sh /ccache 2>/dev/null | cut -f1)" >&3
+          ccache -s >&3 2>&1 || true
           if [ "$build_rc" -ne 0 ]; then
             echo "=== m bacon exited $build_rc"
             df -h /
@@ -450,3 +451,14 @@ jobs:
             artifacts/warnings.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: 5. Save the compiler cache
+        # Never fails the build: the repo cache budget is 10G by default and a
+        # 12G ccache archive can be bigger than that. A skipped save only costs
+        # the next run its head start.
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ github.run_id }}
