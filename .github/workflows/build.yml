@@ -53,7 +53,9 @@ jobs:
             /opt/pipx /opt/stack /usr/lib/jvm /usr/share/locale \
             /usr/local/.ghcup /usr/local/rustup /usr/local/cargo \
             /opt/containerd /opt/Google* /usr/local/share/vcpkg \
-            /usr/share/bash-completion /usr/local/share/man
+            /usr/share/bash-completion /usr/local/share/man \
+            /usr/lib/firmware /usr/share/i18n /usr/share/perl /usr/share/perl5 \
+            /usr/lib/python3 /usr/lib/python3.12 /usr/share/icons
           sudo docker system prune -af || true
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
@@ -195,6 +197,8 @@ jobs:
           rm -rf prebuilts/qemu-kernel prebuilts/android-emulator
           echo "=== biggest directories left"
           du -sh /android/* 2>/dev/null | sort -h | tail -n 12 | tee /artifacts/tree-size.txt || true
+          { echo "=== prebuilt trees the build may or may not need:";
+            du -sh prebuilts/gcc prebuilts/go prebuilts/vndk prebuilts/clang 2>/dev/null || true; } | tee -a /artifacts/tree-size.txt
           echo "=== disk after the cleanup"; df -h /
 
           stage "drop the clang toolchains this build never uses"
@@ -321,8 +325,30 @@ jobs:
               load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)
               mem=$(free -m 2>/dev/null | awk '/^Mem:/{print $7"MB free"}' || true)
               msg="=== build watchdog $(date -u +%H:%M:%S) free=${avail}G load=${load} ${mem} last: ${last:-no output yet}"; echo "$msg"; echo "$msg" >&3
-              if [ "${avail:-0}" -lt 4 ]; then
-                echo "=== under 4G free, stopping the build so this log survives"
+              # Reclaim only what the build has finished with, and only when the
+              # alternative is running dry. Run 15 reached 104,411 of 104,417
+              # targets and died with 192M free: the last six targets (images
+              # and the OTA) are what need the room.
+              done_targets=$(tail -c 300000 /artifacts/build.log 2>/dev/null | grep -aoE '[0-9]+/104417' | tail -n 1 | cut -d/ -f1 || true)
+              if [ "${avail:-0}" -lt 12 ] && [ -d out/target/product/RMX2020/obj/KERNEL_OBJ ] && [ -f out/target/product/RMX2020/kernel ]; then
+                echo "=== reclaiming the kernel object dir, the kernel image is already built"
+                du -sh out/target/product/RMX2020/obj/KERNEL_OBJ 2>/dev/null || true
+                rm -rf out/target/product/RMX2020/obj/KERNEL_OBJ
+                echo "=== free after that: $(df -BG --output=avail / | tail -n 1 | tr -d ' ')"
+              fi
+              # Source trees whose code is already compiled. Only once the build
+              # is inside its last hundred targets, so no compiler can still be
+              # reading them. build/, device/, vendor/, kernel/ and out/ are
+              # never touched.
+              if [ "${avail:-0}" -lt 8 ] && [ "${done_targets:-0}" -ge 104300 ] && [ -d external ]; then
+                echo "=== reclaiming compiled source dirs nothing reads this late: external cts test development"
+                du -sh external cts test development 2>/dev/null || true
+                rm -rf external cts test development
+                echo "=== deleted: external cts test development"
+                echo "=== free after that: $(df -BG --output=avail / | tail -n 1 | tr -d ' ')"
+              fi
+              if [ "${avail:-0}" -lt 3 ]; then
+                echo "=== under 3G free, stopping the build so this log survives"
                 df -h /
                 du -sh out 2>/dev/null || true
                 pkill -f soong_ui || true
