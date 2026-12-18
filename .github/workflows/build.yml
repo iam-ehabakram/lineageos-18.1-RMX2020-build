@@ -61,6 +61,18 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
           df -h
 
+      - name: 1b. Restore the compiler cache
+        # ccache is what makes a second build cheap. The key is per run so the
+        # cache can be written again after each build; restore-keys pulls in the
+        # newest one that exists. 6G, which keeps the whole entry under the
+        # repo's 10G cache budget.
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: |
+            ccache-
+
       - name: 2. Build LineageOS 18.1 in an Ubuntu 20.04 container
         run: |
           set -euo pipefail
@@ -109,8 +121,13 @@ jobs:
               grep -i 'warning:' /artifacts/build.log 2>/dev/null | sed 's/^[0-9T:.Z-]* //' | sort -u > /artifacts/warnings.txt || true
               echo "=== warnings collected: $(wc -l < /artifacts/warnings.txt) unique lines" >> /artifacts/diagnostics.txt
             fi
+            echo "=== ccache after the build:" >> /artifacts/diagnostics.txt
+            ccache -s >> /artifacts/diagnostics.txt 2>&1 || true
             rm -f /artifacts/run.log /artifacts/build.log
             chmod -R a+rX /artifacts || true
+            # The cache is saved by the runner user after this step, so the
+            # files root wrote inside the container have to be readable.
+            chmod -R a+rX /ccache 2>/dev/null || true
           }
           trap on_exit EXIT
 
@@ -310,7 +327,20 @@ jobs:
           source build/envsetup.sh
           lunch lineage_RMX2020-userdebug
           echo "TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
-          export USE_CCACHE=0
+          # ccache: the cache dir is mounted from the runner so actions/cache can
+          # keep it between runs. 6G with compression stays inside the repo's
+          # 10G cache budget.
+          export USE_CCACHE=1
+          export CCACHE_DIR=/ccache
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_COMPRESS=1
+          export CCACHE_COMPRESSLEVEL=6
+          export CCACHE_MAXSIZE=6G
+          export CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime,file_stat_matches
+          mkdir -p /ccache
+          ccache -M 6G >/dev/null 2>&1 || true
+          echo "=== ccache before the build:" >&3
+          ccache -s >&3 2>&1 || true
           export WITH_DEXPREOPT=false
           export _JAVA_OPTIONS="-Xmx4g"
           export LC_ALL=C
@@ -380,9 +410,11 @@ jobs:
           ls -lh /artifacts
           df -h /
           INNER
+          mkdir -p "$GITHUB_WORKSPACE/.ccache"
           docker run --rm -i \
             -v /tmp/build.sh:/build.sh:ro \
             -v "$GITHUB_WORKSPACE/artifacts:/artifacts" \
+            -v "$GITHUB_WORKSPACE/.ccache:/ccache" \
             ubuntu:20.04 bash /build.sh
 
       - name: 3. Publish the diagnostics
