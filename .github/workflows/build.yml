@@ -30,7 +30,7 @@ jobs:
   build:
     name: Build LineageOS 18.1 (RMX2020)
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 360
 
     steps:
       - name: 0. Runner facts
@@ -312,9 +312,15 @@ jobs:
           export LC_ALL=C
           ( while :; do
               sleep 120
-              avail=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-              last=$(grep -aF -- '/104417]' /artifacts/build.log 2>/dev/null | tail -n 1 | cut -c1-140)
-              msg="=== build watchdog $(date -u +%H:%M:%S) free=${avail}G last: ${last:-no output yet}"; echo "$msg"; echo "$msg" >&3
+              avail=$(df -BG --output=avail / 2>/dev/null | tail -n 1 | tr -dc '0-9' || true)
+              # grep exits 1 when the pattern is not there yet, and this
+              # subshell inherits set -e: without the || true the heartbeat
+              # died on its first tick, which is why runs 12 and 14 showed no
+              # build progress at all.
+              last=$(grep -aF -- ']' /artifacts/build.log 2>/dev/null | grep -aE '^\[[ 0-9]+%' | tail -n 1 | cut -c1-120 || true)
+              load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)
+              mem=$(free -m 2>/dev/null | awk '/^Mem:/{print $7"MB free"}' || true)
+              msg="=== build watchdog $(date -u +%H:%M:%S) free=${avail}G load=${load} ${mem} last: ${last:-no output yet}"; echo "$msg"; echo "$msg" >&3
               if [ "${avail:-0}" -lt 4 ]; then
                 echo "=== under 4G free, stopping the build so this log survives"
                 df -h /
